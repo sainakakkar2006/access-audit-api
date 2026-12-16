@@ -1,0 +1,126 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "LogGuard API on AWS Lambda behind a Function URL. Send sample logs only: the URL has no login.",
+  "Parameters": {
+    "FunctionName": {
+      "Type": "String",
+      "Default": "logguard-api",
+      "Description": "Name of the Lambda function. The log group is named after it."
+    },
+    "CodeBucket": {
+      "Type": "String",
+      "Description": "S3 bucket that holds the Lambda zip."
+    },
+    "CodeKey": {
+      "Type": "String",
+      "Description": "S3 key of the Lambda zip inside CodeBucket."
+    },
+    "AlertEmail": {
+      "Type": "String",
+      "Description": "Email that gets the budget alert."
+    }
+  },
+  "Resources": {
+    "LogGroup": {
+      "Type": "AWS::Logs::LogGroup",
+      "Properties": {
+        "LogGroupName": { "Fn::Sub": "/aws/lambda/${FunctionName}" },
+        "RetentionInDays": 7
+      }
+    },
+    "FunctionRole": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": { "Service": "lambda.amazonaws.com" },
+              "Action": "sts:AssumeRole"
+            }
+          ]
+        },
+        "Policies": [
+          {
+            "PolicyName": "write-own-logs",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Action": ["logs:CreateLogStream", "logs:PutLogEvents"],
+                  "Resource": { "Fn::GetAtt": ["LogGroup", "Arn"] }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "Function": {
+      "Type": "AWS::Lambda::Function",
+      "DependsOn": "LogGroup",
+      "Properties": {
+        "FunctionName": { "Ref": "FunctionName" },
+        "Runtime": "python3.12",
+        "Architectures": ["arm64"],
+        "Handler": "logguard.aws_lambda.handler",
+        "MemorySize": 256,
+        "Timeout": 10,
+        "ReservedConcurrentExecutions": 2,
+        "Role": { "Fn::GetAtt": ["FunctionRole", "Arn"] },
+        "Code": {
+          "S3Bucket": { "Ref": "CodeBucket" },
+          "S3Key": { "Ref": "CodeKey" }
+        }
+      }
+    },
+    "FunctionUrl": {
+      "Type": "AWS::Lambda::Url",
+      "Properties": {
+        "TargetFunctionArn": { "Fn::GetAtt": ["Function", "Arn"] },
+        "AuthType": "NONE"
+      }
+    },
+    "FunctionUrlPermission": {
+      "Type": "AWS::Lambda::Permission",
+      "Properties": {
+        "FunctionName": { "Ref": "Function" },
+        "Action": "lambda:InvokeFunctionUrl",
+        "Principal": "*",
+        "FunctionUrlAuthType": "NONE"
+      }
+    },
+    "MonthlyBudget": {
+      "Type": "AWS::Budgets::Budget",
+      "Properties": {
+        "Budget": {
+          "BudgetName": { "Fn::Sub": "${FunctionName}-monthly" },
+          "BudgetType": "COST",
+          "TimeUnit": "MONTHLY",
+          "BudgetLimit": { "Amount": 1, "Unit": "USD" }
+        },
+        "NotificationsWithSubscribers": [
+          {
+            "Notification": {
+              "NotificationType": "ACTUAL",
+              "ComparisonOperator": "GREATER_THAN",
+              "Threshold": 80,
+              "ThresholdType": "PERCENTAGE"
+            },
+            "Subscribers": [
+              { "SubscriptionType": "EMAIL", "Address": { "Ref": "AlertEmail" } }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "Outputs": {
+    "FunctionUrl": {
+      "Description": "HTTPS address of the API.",
+      "Value": { "Fn::GetAtt": ["FunctionUrl", "FunctionUrl"] }
+    }
+  }
+}
